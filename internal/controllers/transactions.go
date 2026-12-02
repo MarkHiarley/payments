@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"errors"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -34,6 +35,10 @@ func (tc *TransactionController) Transfer(c *gin.Context) {
 	}
 
 	if err := tc.usecase.Transfer(c.Request.Context(), &input, email); err != nil {
+		if errors.Is(err, usecases.ErrTransactionConcluded) {
+			c.JSON(http.StatusOK, gin.H{"message": "transaction already processed"})
+			return
+		}
 		_ = c.Error(err)
 		return
 	}
