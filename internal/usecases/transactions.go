@@ -4,27 +4,25 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"log/slog"
 
-	"github.com/redis/go-redis/v9"
-
-	"github.com/markHiarley/payments/internal/cache"
 	"github.com/markHiarley/payments/internal/models"
 	"github.com/markHiarley/payments/internal/platform/apperr"
 	"github.com/markHiarley/payments/internal/repository"
 )
 
+// ErrTransactionConcluded reports an idempotent replay: the transfer already
+// exists, so the caller gets the same success answer without moving money.
+var ErrTransactionConcluded = errors.New("transaction already completed")
+
 type TransactionUseCase struct {
-	repo      repository.TransactionRepository
-	accRepo   repository.AccountRepository
-	rediStore *cache.RedisTransactionStore
+	repo    repository.TransactionRepository
+	accRepo repository.AccountRepository
 }
 
-func NewTransactionUsecase(repo repository.TransactionRepository, accRepo repository.AccountRepository, rediStore *cache.RedisTransactionStore) *TransactionUseCase {
+func NewTransactionUsecase(repo repository.TransactionRepository, accRepo repository.AccountRepository) *TransactionUseCase {
 	return &TransactionUseCase{
-		repo:      repo,
-		accRepo:   accRepo,
-		rediStore: rediStore,
+		repo:    repo,
+		accRepo: accRepo,
 	}
 }
 
@@ -38,36 +36,11 @@ func (r *TransactionUseCase) Transfer(ctx context.Context, t *models.Transaction
 	}
 	t.FromAccountID = acc.ID
 
-	isNew, err := r.rediStore.IsNew(ctx, t.ExternalID, "PROCESSING")
-	if err != nil {
-		return apperr.Unavailable(apperr.CodeServiceUnavailable, "serviço de idempotência indisponível")
-	}
-
-	if !isNew {
-		status, err := r.rediStore.Get(ctx, t.ExternalID).Result()
-		if err != nil && !errors.Is(err, redis.Nil) {
-			return apperr.Unavailable(apperr.CodeServiceUnavailable, "serviço de idempotência indisponível")
-		}
-
-		if status == string(models.Completed) {
-			return apperr.Conflict(apperr.CodeDuplicateExternalID, "transação já processada para este external_id")
-		}
-		return apperr.Conflict(apperr.CodeIdempotency, "transação com este external_id já está em processamento")
-	}
-
 	if err := r.repo.Transfer(ctx, t); err != nil {
-		if delErr := r.rediStore.Delete(ctx, t.ExternalID); delErr != nil {
-			slog.Warn("failed to release idempotency key", "external_id", t.ExternalID, "error", delErr)
-		}
-
-		if appErr := apperr.From(err); appErr.Kind == apperr.KindConflict && appErr.Meta["field"] == "external_id" {
-			return apperr.Conflict(apperr.CodeDuplicateExternalID, "transação já processada para este external_id")
+		if errors.Is(err, repository.ErrTransactionAlreadyApplied) {
+			return ErrTransactionConcluded
 		}
 		return err
-	}
-
-	if err := r.rediStore.SetStatusCompleted(ctx, t.ExternalID); err != nil {
-		slog.Warn("failed to mark idempotency key as completed", "external_id", t.ExternalID, "error", err)
 	}
 
 	return nil

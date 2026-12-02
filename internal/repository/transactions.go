@@ -12,6 +12,10 @@ import (
 	"github.com/markHiarley/payments/internal/platform/pgxerr"
 )
 
+// ErrTransactionAlreadyApplied reports that external_id was already committed.
+// It is not a failure: the transfer exists and must not move money again.
+var ErrTransactionAlreadyApplied = errors.New("transaction already applied")
+
 type TransactionRepository interface {
 	Transfer(ctx context.Context, t *models.Transaction) error
 }
@@ -36,6 +40,17 @@ func (r *PostgresTransactionRepository) Transfer(ctx context.Context, t *models.
 		_ = tx.Rollback()
 	}()
 
+	// Idempotency lives in the database: a replay with the same external_id
+	// never moves money again, no matter how much time has passed.
+	var existingID uuid.UUID
+	switch err := tx.QueryRowContext(ctx,
+		"SELECT id FROM transactions WHERE external_id = $1", t.ExternalID).Scan(&existingID); {
+	case err == nil:
+		return ErrTransactionAlreadyApplied
+	case !errors.Is(err, sql.ErrNoRows):
+		return pgxerr.Translate(err)
+	}
+
 	// Existence of both accounts is checked before any balance rule so a
 	// missing counterpart always reports ACCOUNT_NOT_FOUND, never 422.
 	if err := lockAccount(ctx, tx, t.FromAccountID, "origem"); err != nil {
@@ -51,7 +66,9 @@ func (r *PostgresTransactionRepository) Transfer(ctx context.Context, t *models.
 	queryTransa := `INSERT INTO transactions (
              external_id, from_account_id, to_account_id, 
             type, amount, currency, status
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7)`
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ON CONFLICT (external_id) DO NOTHING
+        RETURNING id`
 
 	if _, err := tx.ExecContext(ctx, queryDebito, t.Amount, t.FromAccountID); err != nil {
 		return pgxerr.Translate(err)
@@ -61,7 +78,13 @@ func (r *PostgresTransactionRepository) Transfer(ctx context.Context, t *models.
 		return pgxerr.Translate(err)
 	}
 
-	if _, err := tx.ExecContext(ctx, queryTransa, t.ExternalID, t.FromAccountID, t.ToAccountID, t.Type, t.Amount, t.Currency, status); err != nil {
+	// A concurrent duplicate loses this race, gets no row back, and the
+	// deferred rollback discards its debit and credit.
+	var insertedID uuid.UUID
+	if err := tx.QueryRowContext(ctx, queryTransa, t.ExternalID, t.FromAccountID, t.ToAccountID, t.Type, t.Amount, t.Currency, status).Scan(&insertedID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTransactionAlreadyApplied
+		}
 		return pgxerr.Translate(err)
 	}
 

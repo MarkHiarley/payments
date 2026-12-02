@@ -57,11 +57,8 @@ jobs:
       POSTGRES_USER: payments
       POSTGRES_PASSWORD: payments
       POSTGRES_DB: payments
-      REDIS_HOST: localhost
-      REDIS_PORT: "56379"
-      REDIS_PASSWORD: ""
       JWT_SECRET_TOKEN: change-me
-    # Container ports are fixed off the defaults because self-hosted runners may already have 5432/6379 taken.
+    # Postgres is published off the default port because a self-hosted runner may already have 5432 taken.
     services:
       postgres:
         image: postgres:17
@@ -73,15 +70,6 @@ jobs:
           - 55432:5432
         options: >-
           --health-cmd "pg_isready -U payments -d payments"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
-      redis:
-        image: redis:7-alpine
-        ports:
-          - 56379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10

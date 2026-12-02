@@ -5,10 +5,8 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
-	"github.com/markHiarley/payments/internal/cache"
 	"github.com/markHiarley/payments/internal/controllers"
 	db "github.com/markHiarley/payments/internal/database/postgres"
-	"github.com/markHiarley/payments/internal/database/redis"
 	"github.com/markHiarley/payments/internal/middleware"
 	"github.com/markHiarley/payments/internal/repository"
 	"github.com/markHiarley/payments/internal/usecases"
@@ -21,11 +19,6 @@ func main() {
 		panic("failed to connect database: " + err.Error())
 	}
 
-	redisClient, err := redis.NewRedisClient()
-	if err != nil {
-		panic("failed to connect redis: " + err.Error())
-	}
-
 	r := gin.Default()
 	r.Use(middleware.ErrorHandler())
 
@@ -33,9 +26,7 @@ func main() {
 	repoAcc := repository.NewPostgresAccountRepository(db)
 	repoLog := repository.NewPostgresLoginRepository(db)
 
-	rStore := cache.NewRedisTransactionStore(redisClient)
-
-	usecaseTrans := usecases.NewTransactionUsecase(repoTrans, repoAcc, rStore)
+	usecaseTrans := usecases.NewTransactionUsecase(repoTrans, repoAcc)
 	usecaseAcc := usecases.NewAccountUseCase(repoAcc)
 	usecaseLog := usecases.NewLoginUseCase(repoLog)
 
